@@ -3,6 +3,82 @@
 <head>
 <meta charset="utf-8">
 <title>Snareway</title>
+<!-- GameDistribution SDK. Loads only when the game is served from a GD host
+     (or with ?gd=1 for local testing), so other hosts stay free of ad-server
+     errors. Set GD_GAME_ID from the GameDistribution developer panel before
+     uploading the zip. -->
+<script>
+window.GD_GAME_ID = "";
+(function () {
+  var HOSTS = /(^|\.)gamedistribution\.com$/i;
+  var ref = "";
+  try { ref = document.referrer || ""; } catch (e) {}
+  var refHost = "";
+  try { refHost = ref.split("/")[2] || ""; } catch (e) {}
+  var onGd = HOSTS.test(location.hostname) || HOSTS.test(refHost) || /[?&]gd=1\b/.test(location.search);
+  var H = window.GDHOST = {
+    onGd: onGd, events: [], pending: null, done: true, errored: false,
+    paused: false, timer: 0, prerolled: false,
+    gamePause: null, gameResume: null
+  };
+  try { document.documentElement.setAttribute("data-gd", onGd ? "1" : "0"); } catch (e) {}
+  if (!onGd || !window.GD_GAME_ID) return;
+
+  function finish(why) {
+    if (H.done) return;
+    H.done = true;
+    var p = H.pending; H.pending = null;
+    try { clearTimeout(H.timer); } catch (e) {}
+    try { if (p && p.done) p.done(why); } catch (e) {}
+  }
+  H.begin = function (cbs) {
+    H.pending = cbs || {}; H.done = false; H.errored = false; H.paused = false;
+    try { clearTimeout(H.timer); } catch (e) {}
+    H.timer = setTimeout(function () { finish("timeout"); }, 15000);
+  };
+
+  window.GD_OPTIONS = {
+    gameId: window.GD_GAME_ID,
+    onEvent: function (ev) {
+      var n = ev && ev.name;
+      H.events.push(n);
+      if (n === "SDK_GAME_PAUSE") {
+        H.paused = true;
+        try { if (H.gamePause) H.gamePause(); } catch (e) {}
+      } else if (n === "AD_ERROR") {
+        H.errored = true;
+      } else if (n === "SDK_GAME_START") {
+        H.paused = false;
+        try { if (H.gameResume) H.gameResume(); } catch (e) {}
+        finish(H.errored ? "error" : "finished");
+      }
+    }
+  };
+
+  var s = document.createElement("script");
+  s.id = "gamedistribution-jssdk";
+  s.src = "https://html5.api.gamedistribution.com/main.min.js";
+  (document.head || document.documentElement).appendChild(s);
+
+  window.gdAd = function (cbs) {
+    if (!H.onGd) return false;
+    if (typeof window.gdsdk === "undefined" || !window.gdsdk.showAd) return false;
+    H.begin(cbs);
+    try {
+      var pr = window.gdsdk.showAd("interstitial");
+      if (pr && pr.catch) pr.catch(function () {});
+    } catch (e) { finish("throw"); }
+    return true;
+  };
+
+  H.preroll = function (startFn) {
+    if (H.prerolled || !H.onGd || typeof window.gdAd !== "function") { H.prerolled = true; startFn(); return; }
+    H.prerolled = true;
+    if (!window.gdAd({ done: startFn })) startFn();
+  };
+})();
+</script>
+
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#070a14">
 <meta name="description" content="Snareway - build a course of traps, then survive one. Three courses against the clock.">
@@ -435,7 +511,10 @@ var CG = (function () {
         note('ad:' + why);
         try { if (cbs.done) cbs.done(why); } catch (e) {}
       }
-      if (!on()) { fin('skip'); return; }
+      if (!on()) {
+        if (window.gdAd && window.gdAd({ done: fin })) return;
+        fin('skip'); return;
+      }
       note('ad:request');
       try {
         sdk.ad.requestAd('midgame', {
@@ -581,7 +660,7 @@ var COURSES = [
   {
     name: 'WARM UP', len: 3200, base: 140, accel: 5.5, max: 190, safe: 320,
     coach: [
-      { y: 0, hold: true, text: '<span class="finger">&#0f5c46;</span> <b>Drag</b> anywhere to steer' },
+      { y: 0, hold: true, text: '<span class="finger">👆</span> <b>Drag</b> anywhere to steer' },
       { y: 250, text: 'Practice stretch: <b>nothing can kill you</b> here.', dur: 3.2 },
       { y: 520, text: 'Find the <b>gap</b> in the spikes.', dur: 3.0 },
       { y: 680, text: 'Gold coins are <b>fake</b>. They cost you time.', dur: 3.0 },
@@ -1120,6 +1199,16 @@ function showSummary() {
 
 /* ---------------------------- 10. update --------------------------------- */
 var acc = 0, lastFrame = 0, rafId = 0;
+if (window.GDHOST) {
+  window.GDHOST.gamePause = function () {
+    G.gdPrevPaused = G.paused; G.paused = true;
+    try { if (AC) AC.suspend(); } catch (e) {}
+  };
+  window.GDHOST.gameResume = function () {
+    G.paused = !!G.gdPrevPaused; lastFrame = 0;
+    try { if (AC && !muted) AC.resume(); } catch (e) {}
+  };
+}
 
 function pop(x, y, txt, col) {
   G.pops.push({ x: x, y: y, vx: 0, vy: -46, life: 0.95, max: 0.95, txt: txt, col: col || '#ffffff' });
@@ -1974,7 +2063,10 @@ function wire() {
   document.addEventListener('pointerdown', unlockAudio, true);
   document.addEventListener('keydown', unlockAudio, true);
   document.addEventListener('touchstart', unlockAudio, true);
-  $('btnPlay').addEventListener('click', function () { startSolo(); });
+  $('btnPlay').addEventListener('click', function () {
+    if (window.GDHOST && window.GDHOST.preroll) { window.GDHOST.preroll(function () { startSolo(); }); return; }
+    startSolo();
+  });
   $('btnDuo').addEventListener('click', function () { startDuo(); sfx('click'); });
   $('btnBuild').addEventListener('click', function () { openBuild(false); sfx('click'); });
   $('btnAgain').addEventListener('click', function () { startSolo(); });
